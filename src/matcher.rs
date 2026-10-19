@@ -24,7 +24,6 @@ mod parser {
         IResult, Parser,
         branch::alt,
         bytes::complete::{tag, take_while1},
-        character::complete::space1,
         combinator::{map, rest},
         multi::separated_list1,
         sequence::preceded,
@@ -176,7 +175,9 @@ mod parser {
 
     /// Parses OR groups separated by whitespace (AND semantics).
     fn parse_groups(input: &str) -> IResult<&str, Vec<OrGroup>> {
-        separated_list1(space1, parse_or_group).parse(input)
+        // the same notion of whitespace that ends a term in `parse_term`; nom's `space1` only
+        // accepts ' ' and '\t', so e.g. a newline or U+3000 stopped the parse and dropped the rest
+        separated_list1(take_while1(char::is_whitespace), parse_or_group).parse(input)
     }
 
     impl ParsedQuery {
@@ -757,6 +758,26 @@ mod tests {
             let line = format!("{prefix}{rest}");
             let engine = FuzzyEngine::new(&format!("^{prefix}"));
             proptest::prop_assert_eq!(engine.match_all(&[(0, line.as_str())]).len(), 1);
+        }
+
+        #[test]
+        fn parser_keeps_every_whitespace_separated_token(
+            first in "[a-c]{1,3}",
+            rest in proptest::collection::vec(("[ \t\n\u{a0}\u{2003}\u{3000}]+", "[a-c]{1,3}"), 0..5),
+        ) {
+            let query = rest
+                .iter()
+                .fold(first.clone(), |query, (separator, token)| format!("{query}{separator}{token}"));
+            let tokens: Vec<&str> = std::iter::once(first.as_str())
+                .chain(rest.iter().map(|(_, token)| token.as_str()))
+                .collect();
+            let patterns: Vec<String> = ParsedQuery::parse(&query)
+                .groups
+                .into_iter()
+                .flat_map(|group| group.terms)
+                .map(|term| term.pattern)
+                .collect();
+            proptest::prop_assert_eq!(patterns, tokens);
         }
     }
 }
